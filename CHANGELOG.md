@@ -11,14 +11,17 @@ agreed to the method, which it has not. Now:
   listed stock, one request a run for all of them), open government data under Taiwan's Open Government Data License
   1.0 (attribution: Taiwan Stock Exchange). The history builds a day at a time from the first run on; nothing older is
   asked of anyone (`TIER`: no `history_start`, `history_days` 31; a window that cannot hold the latest trading day asks
-  nothing). History before that is TWSE's to sell (its Data E-Shop, linked on the card).
+  nothing). History before that is TWSE's to sell (its Data E-Shop, linked on the card). A day no run reads before
+  TWSE publishes the next is lost for good: the table holds the latest day alone, and no open source fills it.
 - **Its API card** (`apis.py`): the OpenAPI alone; the "TWSE website reports" card is gone, the site linked only for its
   terms (English and the binding Chinese text). The call it makes says what it now serves.
 - **Code**: `TwseSource(openapi, now=None)` (one client; `openapi` is that client), `market_bar` reads a table row;
   `WWW`, `MONTH_PAGE`, `read_month`, `START` and `SITE`/`SITE_NAME` are gone. `per_request` is a day a request.
 - **Tests**: `tests/test_no_website.py` fails if the build makes a client of the website or any request goes to it
   (the plugin's own build run with a stand-in client maker, a backfill to 2010 and every other call driven through
-  it), and if the code names a website address or report path; the source's tests read the table for the bars.
+  it), and if the code names a website address or report path; the source's tests read the table for the bars. The
+  opt-in page check (`LIMINAL_VENDOR_PAGES=1`) leaves the website's two terms pages out: no program asks the website,
+  that check included.
 
 Bars already stored from the website by 0.3.0 and before are left as they are (what to do with them is the user's call).
 

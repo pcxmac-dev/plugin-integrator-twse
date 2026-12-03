@@ -21,6 +21,9 @@ as `package: plugin-integrator-twse`, with this package's version.
   and before downloaded from 2010) is not downloaded, because TWSE's terms of use (section 6) forbid
   downloading the site's data with a program unless TWSE agreed to the method. TWSE sells older
   history through its [Data E-Shop](https://eshop.twse.com.tw/en/).
+- A day no run reads is lost for good: `STOCK_DAY_ALL` holds the latest trading day alone, so a day
+  that no run reads before TWSE publishes the next (the PC off, the integrator down, a run late) is
+  not in the table any more, and no open source fills it.
 - A listing's days are the exchange's own calendar days (every weekday, until the library carries
   Taiwan's holidays); day bars are stamped at midnight New York of the Taipei date like every stock's.
 - Not yet: TPEx, the over-the-counter board (`.TWO`), a follow-up once its OpenAPI's endpoints are
@@ -74,5 +77,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-Tests never send requests (a fake session answers) and never read your keys. `tests/test_no_website.py` fails if
-any request, or any client the build makes, is of TWSE's website.
+Tests send no requests (a fake session answers) and never read your keys. The one exception is opt-in:
+with `LIMINAL_VENDOR_PAGES=1`, `tests/test_apis.py` asks each page the card names whether it still answers (a GET,
+the body never read), the OpenAPI's, the licence's and the Data E-Shop's, but never the website's two terms pages.
+`tests/test_no_website.py` fails if any request, or any client the build makes, is of TWSE's website.

@@ -1,8 +1,10 @@
 """What the plugin attaches to (plugin API 2.2): TWSE's OpenAPI alone, as TWSE's pages describe it (never the website's
 reports, whose terms forbid a program's downloads), the calls it says it makes being the ones its source really sends, what its clients learned said without a request, and (LIMINAL_VENDOR_PAGES=1
-only) every page it names still answering. Nothing else is sent; no ledger or key is touched."""
+only) every page it names still answering, but the website's terms pages (no program asks the website, this check
+included). Nothing else is sent; no ledger or key is touched."""
 from __future__ import annotations
 
+import dataclasses
 import gc
 import os
 from datetime import date, datetime
@@ -83,6 +85,32 @@ def test_api_facts_say_what_its_client_learned_and_ask_nothing():
     assert after[OPENAPI_NAME]["Requests"] == "1" and after[OPENAPI_NAME]["STOCK_DAY_ALL's day"].startswith("2026-11-02")
 
 
+WEBSITE = "://www.twse.com.tw/"  # TWSE's website: its terms (section 6) forbid a program's downloads of it
+
+
+def _without_the_website(api):
+    """The card with the website's pages left out: no program, not even this check, asks the website; its two terms
+    pages are read by a person."""
+    return dataclasses.replace(
+        api, links=tuple(x for x in api.links if WEBSITE not in x.url),
+        areas=tuple(a for a in api.areas if WEBSITE not in (a.docs or "")),
+        calls=tuple(c for c in api.calls if WEBSITE not in (c.docs or "")))
+
+
+def _pages_checked() -> list:
+    """What the opt-in page check asks: every card, without the website's pages."""
+    return [_without_the_website(a) for a in twse.PLUGIN.apis]
+
+
+def test_the_page_check_never_asks_the_website():
+    checked = _pages_checked()
+    assert not [u for u in urls(checked) if WEBSITE in u]
+    left_out = set(urls(twse.PLUGIN.apis)) - set(urls(checked))
+    assert left_out == {"https://www.twse.com.tw/en/terms/use.html", "https://www.twse.com.tw/zh/terms/use.html"}
+
+
 @pytest.mark.skipif(os.environ.get("LIMINAL_VENDOR_PAGES") != "1", reason="asks TWSE's pages: set LIMINAL_VENDOR_PAGES=1")
 def test_every_page_it_names_answers():
-    assert dead_links(twse.PLUGIN.apis) == []
+    """The OpenAPI's pages, the licence's and the Data E-Shop's (a GET each, the body never read); never the
+    website's (above)."""
+    assert dead_links(_pages_checked()) == []
