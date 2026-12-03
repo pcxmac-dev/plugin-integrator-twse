@@ -1,9 +1,10 @@
-"""The TWSE plugin: its month pages and whole-market table read (fakes shaped like the answers seen
-2026-11-02), the ticker and date forms, the day under way left out, and the app loading it from this
-package with its own version and facts. No request is ever sent."""
+"""The TWSE plugin: the OpenAPI's whole-market table read for each stock's bar of the day, the
+listings and a stock's record (fakes shaped like the answers seen 2026-11-02), the ticker and date
+forms, the day under way left out, and the app loading it from this package with its own version and
+facts. No request is ever sent."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import version
 
 import pytest
@@ -19,19 +20,12 @@ from liminal_libs.sources.http import PublicClient
 from liminal_libs.symbols import resolve
 
 import plugin_integrator_twse as twse
-from plugin_integrator_twse import PER_DAY, PER_RUN, TIER
-from plugin_integrator_twse.client import (OPENAPI, TAIPEI, WWW, TwseSource, listing_type, number, read_month, roc_date,
+from plugin_integrator_twse import HISTORY_DAYS, PER_DAY, PER_RUN, TIER
+from plugin_integrator_twse.client import (OPENAPI, TAIPEI, TwseSource, listing_type, market_bar, number, roc_date,
                                         twse_code)
 
 from .conftest import FakeResponse, FakeSession
 
-FIELDS = ["日期", "成交股數", "成交金額", "開盤價", "最高價", "最低價", "收盤價", "漲跌價差", "成交筆數", "註記"]
-NOVEMBER = {"stat": "OK", "date": "20261101", "title": "115年11月 2330 台積電 各日成交資訊", "fields": FIELDS,
-            "data": [["115/11/02", "41,165,068", "95,950,896,264", "2,310.00", "2,345.00", "2,310.00", "2,330.00", "-40.00", "298,087", ""],
-                     ["115/11/03", "36,567,000", "84,242,030,000", "2,300.00", "2,335.00", "2,280.00", "2,295.00", "-35.00", "17,745", ""]]}
-OCTOBER = {"stat": "OK", "date": "20261001", "title": "115年10月 2330 台積電 各日成交資訊", "fields": FIELDS,
-           "data": [["115/10/30", "0", "0", "--", "--", "--", "--", "X0.00", "0", ""],
-                    ["115/10/31", "30,000,000", "70,500,000,000", "2,340.00", "2,360.00", "2,330.00", "2,350.00", "+10.00", "200,000", ""]]}
 MARKET = [{"Date": "1151102", "Code": "2330", "Name": "台積電", "TradeVolume": "41165068", "TradeValue": "95950896264",
            "OpeningPrice": "2310.00", "HighestPrice": "2345.00", "LowestPrice": "2310.00", "ClosingPrice": "2330.00",
            "Change": "-40.0000", "Transaction": "298087"},
@@ -43,56 +37,64 @@ MARKET = [{"Date": "1151102", "Code": "2330", "Name": "台積電", "TradeVolume"
            "Change": "-0.0100", "Transaction": "10836"}]
 
 
-def _source(www=(), openapi=(), now=None):
-    s1, s2 = FakeSession(list(www)), FakeSession(list(openapi))
-    src = TwseSource(PublicClient(WWW, session=s1, sleep=lambda s: None), PublicClient(OPENAPI, session=s2, sleep=lambda s: None),
-                     now=now)
-    return src, s1, s2
+def _source(openapi=(), now=None):
+    session = FakeSession(list(openapi))
+    return TwseSource(PublicClient(OPENAPI, session=session, sleep=lambda s: None), now=now), session
 
 
 def _at(d: date, hour: int, minute: int = 0):
     return lambda: datetime(d.year, d.month, d.day, hour, minute, tzinfo=TAIPEI)
 
 
-def test_a_stocks_days_come_a_month_a_request_without_the_day_under_way():
-    src, www, _ = _source([FakeResponse(200, OCTOBER), FakeResponse(200, NOVEMBER)], now=_at(date(2026, 11, 3), 10))
-    pages = list(src.bar_pages("2330.TW", date(2026, 10, 1), date(2026, 11, 30), "day"))
-    assert [c[1] for c in www.calls] == [{"response": "json", "date": "20261001", "stockNo": "2330"},
-                                         {"response": "json", "date": "20261101", "stockNo": "2330"}]
-    assert www.calls[0][0] == "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
-    bars = [b for page in pages for b in page]
-    assert [b["t"] for b in bars] == [ms(datetime(2026, 10, 31, tzinfo=ET)), ms(datetime(2026, 11, 2, tzinfo=ET))]
-    nov2 = bars[1]  # the day without a trade is none; November 3 is under way at 10:00 Taipei
-    assert (nov2["o"], nov2["h"], nov2["l"], nov2["c"], nov2["v"], nov2["n"]) == (2310.0, 2345.0, 2310.0, 2330.0, 41165068.0, 298087)
-    assert round(nov2["vw"], 2) == 2330.88  # the day's value over its shares
-    assert src.requests_made == 2
-    # after the close is published the day is served, from the month kept for the run
-    src.now = _at(date(2026, 11, 3), 15, 30)
-    (page,) = src.bar_pages("2330.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
-    assert [b["c"] for b in page] == [2330.0, 2295.0] and len(www.calls) == 2
+def test_a_stocks_day_comes_from_the_days_table_once_a_run_for_every_stock():
+    src, openapi = _source([FakeResponse(200, MARKET)], now=_at(date(2026, 11, 3), 10))
+    (page,) = src.bar_pages("2330.TW", date(2026, 10, 1), date(2026, 11, 30), "day")
+    assert openapi.calls == [("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", None,
+                              openapi.calls[0][2])]
+    (bar,) = page
+    assert bar["t"] == ms(datetime(2026, 11, 2, tzinfo=ET))  # the table's day, Taipei's date at midnight New York
+    assert (bar["o"], bar["h"], bar["l"], bar["c"], bar["v"], bar["n"]) == (2310.0, 2345.0, 2310.0, 2330.0, 41165068.0, 298087)
+    assert round(bar["vw"], 2) == 2330.88  # the day's value over its shares
+    # every other stock's day comes from the same table: no second request
+    (etf,) = src.bar_pages("0050.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert [b["c"] for b in etf] == [100.5] and src.requests_made == 1
+    assert list(src.bar_pages("9999.TW", date(2026, 11, 1), date(2026, 11, 30), "day")) == [[]]  # not in the table
     newest = list(src.bar_pages("2330.TW", date(2026, 10, 1), date(2026, 11, 30), "day", descending=True, limit=1))
-    assert [[b["c"] for b in p] for p in newest] == [[2295.0]]
-    assert list(src.bar_pages("2330.TW", date(2026, 12, 1), date(2026, 12, 31), "day")) == []  # nothing final yet: no request
-    assert list(src.bar_pages("2330.TW", date(2009, 1, 1), date(2009, 12, 31), "day")) == []  # before its history
-    assert len(www.calls) == 2
+    assert [[b["c"] for b in p] for p in newest] == [[2330.0]]
+    # a window without the table's day: an empty page, nothing asked again
+    assert list(src.bar_pages("2330.TW", date(2026, 10, 1), date(2026, 10, 31), "day")) == [[]]
+    assert len(openapi.calls) == 1
+
+
+def test_no_older_history_is_asked_of_anyone_and_no_day_under_way_is_served():
+    src, openapi = _source([FakeResponse(200, MARKET)], now=_at(date(2026, 11, 2), 10))
+    # 10:00 Taipei on November 2: the day is under way, so the table's November 2 row is not served
+    assert list(src.bar_pages("2330.TW", date(2026, 11, 2), date(2026, 11, 30), "day")) == []
+    (page,) = src.bar_pages("2330.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert page == []  # the table was read, but its day is not final yet
+    src.now = _at(date(2026, 11, 2), 15, 30)  # once its close is published, the same table serves it
+    (page,) = src.bar_pages("2330.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert [b["c"] for b in page] == [2330.0] and len(openapi.calls) == 1
+    quiet, none_asked = _source([], now=_at(date(2026, 11, 3), 16))
+    # a backfill to 2010, a year past and a month to come: no window can hold the latest day, nothing is asked
+    assert list(quiet.bar_pages("2330.TW", date(2010, 1, 4), date(2025, 12, 31), "day")) == []
+    assert list(quiet.bar_pages("2330.TW", date(2009, 1, 1), date(2009, 12, 31), "day")) == []
+    assert list(quiet.bar_pages("2330.TW", date(2026, 12, 1), date(2026, 12, 31), "day", descending=True)) == []
+    assert none_asked.calls == [] and quiet.requests_made == 0
     with pytest.raises(NotEntitled):
         next(src.bar_pages("2330.TW", date(2026, 11, 1), date(2026, 11, 30), "minute"))
     with pytest.raises(NotEntitled):
         next(src.bar_pages("BRK.B", date(2026, 11, 1), date(2026, 11, 30), "day"))
 
 
-def test_the_month_page_is_read_by_its_columns_and_refused_when_they_change():
-    assert read_month({"stat": "很抱歉，沒有符合條件的資料!"}) == []  # a month before the listing
+def test_a_tables_row_is_read_by_its_names_and_a_day_without_a_trade_is_none():
+    assert market_bar(MARKET[0])["c"] == 2330.0 and market_bar("<html>") is None
+    assert market_bar({**MARKET[0], "OpeningPrice": "", "HighestPrice": "", "LowestPrice": "", "ClosingPrice": ""}) is None
+    assert market_bar({**MARKET[0], "Date": "bad date"}) is None
+    assert market_bar({**MARKET[0], "TradeVolume": "41,165,068"})["v"] == 41165068.0
+    src, _ = _source([FakeResponse(200, {"stat": "not a list"})], now=_at(date(2026, 11, 3), 16))
     with pytest.raises(SourceError):
-        read_month({"stat": "error"})
-    with pytest.raises(SourceError):
-        read_month({"stat": "OK", "fields": ["日期", "收盤價"], "data": []})
-    with pytest.raises(SourceError):
-        read_month("<html>")
-    shuffled = {"stat": "OK", "fields": FIELDS[::-1], "data": [list(reversed(NOVEMBER["data"][0]))]}
-    (bar,) = read_month(shuffled)  # the columns by name, whatever their order
-    assert bar["c"] == 2330.0 and bar["v"] == 41165068.0
-    assert read_month({"stat": "OK", "fields": FIELDS, "data": [["bad date"] + ["1"] * 9, ["115/11/02", "1"]]}) == []
+        next(src.bar_pages("2330.TW", date(2026, 11, 1), date(2026, 11, 30), "day"))
     assert roc_date("1151102") == date(2026, 11, 2) == roc_date("115/11/02") and roc_date("115") is None
     assert roc_date("115/13/02") is None
     assert number("2,310.00") == 2310.0 and number("--") is None and number("") is None and number(None) is None
@@ -102,7 +104,7 @@ def test_the_month_page_is_read_by_its_columns_and_refused_when_they_change():
 
 
 def test_the_listings_names_and_a_stocks_record_come_from_the_days_table_once():
-    src, www, openapi = _source(openapi=[FakeResponse(200, MARKET)])
+    src, openapi = _source(openapi=[FakeResponse(200, MARKET)])
     rows = src.listings("XTAI")
     assert [r["ticker"] for r in rows] == ["2330.TW", "0050.TW", "00400A.TW"]
     assert rows[0] == {"ticker": "2330.TW", "name": "台積電", "exchange": "XTAI", "type": "CS", "figi": None, "kind": "stock"}
@@ -113,7 +115,7 @@ def test_the_listings_names_and_a_stocks_record_come_from_the_days_table_once():
     gone = src.instrument("9999.TW")
     assert gone.ticker == "9999.TW" and not gone.active and gone.list_date is None and gone.figi is None
     assert openapi.calls == [("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", None, {})] or len(openapi.calls) == 1
-    assert www.calls == [] and src.requests_made == 1
+    assert src.requests_made == 1
     assert [(e.mic, e.name, e.country.code) for e in src.exchanges()] == [("XTAI", "Taiwan Stock Exchange", "TW")]
     with pytest.raises(NotImplementedError):
         src.listings("XNAS")
@@ -142,9 +144,12 @@ def test_it_carries_the_taiwan_stock_exchange_alone_on_its_own_days_and_limits()
     assert not supports("twse", resolve("AAPL")) and not supports("twse", resolve("7203.T")) and not supports("twse", resolve("EURUSD"))
     assert provider("twse").exchanges == {"XTAI"} and composite.feed_kind("twse", "stock") == "exchange"
     assert freshness.plan_delay(TIER, "stock").kind == "eod"  # its own rule (TwsePlugin.delays; the library's too): each day once it is over
-    assert history_floor(TIER, date(2026, 11, 2)) == date(2010, 1, 4)
+    # its table is the latest day alone: nothing is collected further back than a few weeks
+    assert history_floor(TIER, date(2026, 11, 2)) == date(2026, 11, 2) - timedelta(days=HISTORY_DAYS)
+    assert TIER.history_start is None and twse.PLUGIN.per_request == {"day": 1}
     src = twse.PLUGIN.build(s, 5)
-    assert src.name == "twse" and src.client.base_url != src.openapi.base_url and src.requests_made == 0
+    assert src.name == "twse" and src.client is src.openapi and src.requests_made == 0
+    assert src.client.base_url.rstrip("/") == OPENAPI
     assert src.final_through() <= datetime.now(timezone.utc).astimezone(TAIPEI).date()
 
 

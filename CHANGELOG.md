@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.1 (2026-12-03)
+
+The OpenAPI alone: the website's history download is gone (decision D21, 2026-12-03: Liminal keeps to its sources'
+terms). 0.3.0 and before downloaded a stock's months from TWSE's website (`www.twse.com.tw/exchangeReport/STOCK_DAY`) for
+the history from 2010; TWSE's terms of use (section 6) forbid downloading the site's data with a program unless TWSE
+agreed to the method, which it has not. Now:
+
+- **Bars**: each stock's daily bar comes from the OpenAPI's `STOCK_DAY_ALL` (the latest trading day's table of every
+  listed stock, one request a run for all of them), open government data under Taiwan's Open Government Data License
+  1.0 (attribution: Taiwan Stock Exchange). The history builds a day at a time from the first run on; nothing older is
+  asked of anyone (`TIER`: no `history_start`, `history_days` 31; a window that cannot hold the latest trading day asks
+  nothing). History before that is TWSE's to sell (its Data E-Shop, linked on the card).
+- **Its API card** (`apis.py`): the OpenAPI alone; the "TWSE website reports" card is gone, the site linked only for its
+  terms (English and the binding Chinese text). The call it makes says what it now serves.
+- **Code**: `TwseSource(openapi, now=None)` (one client; `openapi` is that client), `market_bar` reads a table row;
+  `WWW`, `MONTH_PAGE`, `read_month`, `START` and `SITE`/`SITE_NAME` are gone. `per_request` is a day a request.
+- **Tests**: `tests/test_no_website.py` fails if the build makes a client of the website or any request goes to it
+  (the plugin's own build run with a stand-in client maker, a backfill to 2010 and every other call driven through
+  it), and if the code names a website address or report path; the source's tests read the table for the bars.
+
+Bars already stored from the website by 0.3.0 and before are left as they are (what to do with them is the user's call).
+
 ## 0.3.0 (2026-11-11)
 
 Its API on its page (plugin API 2.2, liminal-libs 1.49.0; the user: "each plugin should reflect the the API its attached
