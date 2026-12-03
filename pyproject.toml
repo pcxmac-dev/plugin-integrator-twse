@@ -8,6 +8,8 @@ version = "0.3.0"  # the plugin's own release (CHANGELOG.md); the app shows it o
 description = "The Taiwan Stock Exchange for Liminal: every listed stock's daily bars from TWSE's open data, no key."
 readme = "README.md"
 requires-python = ">=3.10"
+# licence: 0BSD (LICENSE, LICENSE.md; D21). No PEP 639 `license` field: it needs setuptools >= 77, and this
+# build asks setuptools >= 68
 # the library it is written for; which app releases load it is the plugin API it declares (PLUGIN.api)
 dependencies = ["liminal-libs>=1.49.0"]
 
