@@ -8,6 +8,7 @@ site's data with a program unless TWSE agreed to the method (decision D21, 2026-
 therefore builds a day at a time: each run's table gives every listed stock's bar of that day."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Iterator
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 from liminal_libs.errors import NotEntitled, SourceError
 from liminal_libs.models import Exchange, Instrument, Stock, country, listing_ticker, suffix_mic
 from liminal_libs.sources.archive import ET, Archive, bounds, ms
+from liminal_libs.sources.dataset import num
 from liminal_libs.sources.http import PublicClient
 
 from .apis import OPENAPI_NAME
@@ -50,12 +52,21 @@ def roc_date(text: str) -> date | None:
         return None
 
 
-def number(text) -> float | None:
-    """A number TWSE writes, with or without commas (41,165,068; 2310.00); "--" (no trade) and nothing are None."""
-    try:
-        return float(str(text or "").replace(",", "").strip())
-    except ValueError:
+def _finite(value) -> float | None:
+    if isinstance(value, bool):
         return None
+    try:
+        return num(value)
+    except OverflowError:
+        return None
+
+
+def number(text) -> float | None:
+    """A finite number TWSE writes, with or without commas (41,165,068; 2310.00); "--" (no trade),
+    non-finite values and nothing are None."""
+    if isinstance(text, str):
+        text = text.replace(",", "").strip()
+    return _finite(text)
 
 
 def listing_type(code: str) -> str:
@@ -69,12 +80,18 @@ def listing_type(code: str) -> str:
 def day_bar(d: date, o, h, l, c, shares, value, trades) -> dict | None:
     """A day's bar stamped at midnight US/Eastern of its Taipei date (the library's rule for a
     listing abroad), its volume in shares, its vwap the day's value over its shares; a day without
-    a trade (prices "--" or none) is none."""
+    a trade (prices "--" or none) or with non-finite prices is none."""
+    o, h, l, c = _finite(o), _finite(h), _finite(l), _finite(c)
     if None in (o, h, l, c):
         return None
-    v = shares or 0.0
+    v = _finite(shares) or 0.0
+    val = _finite(value)
+    vw = val / v if val and v else None
+    if vw is not None and not math.isfinite(vw):
+        vw = None
+    n = _finite(trades)
     return {"t": ms(datetime(d.year, d.month, d.day, tzinfo=ET)), "o": o, "h": h, "l": l, "c": c, "v": v,
-            "vw": value / v if value and v else None, "n": int(trades) if trades is not None else None}
+            "vw": vw, "n": int(n) if n is not None else None}
 
 
 def market_bar(row) -> dict | None:

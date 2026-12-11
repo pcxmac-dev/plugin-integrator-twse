@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import version
+import math
 
 import pytest
 
@@ -21,8 +22,8 @@ from liminal_libs.symbols import resolve
 
 import plugin_integrator_twse as twse
 from plugin_integrator_twse import HISTORY_DAYS, PER_DAY, PER_RUN, TIER
-from plugin_integrator_twse.client import (OPENAPI, TAIPEI, TwseSource, listing_type, market_bar, number, roc_date,
-                                        twse_code)
+from plugin_integrator_twse.client import (OPENAPI, TAIPEI, TwseSource, day_bar, listing_type, market_bar, number,
+                                        roc_date, twse_code)
 
 from .conftest import FakeResponse, FakeSession
 
@@ -101,6 +102,56 @@ def test_a_tables_row_is_read_by_its_names_and_a_day_without_a_trade_is_none():
     assert twse_code("2330.TW") == "2330" == twse_code("2330") == twse_code(" 2330.tw ") and twse_code("BRK.B") == "BRK.B"
     assert listing_type("2330") == "CS" and listing_type("0050") == "ETF" and listing_type("00400A") == "ETF"
     assert listing_type("030001") == "OTHER"
+
+
+def test_non_finite_market_numbers_are_rejected_without_corrupting_bars():
+    for bad in ("NaN", "nan", "inf", "-inf", "Infinity", "-Infinity", "1e500",
+                float("nan"), float("inf"), float("-inf"), True, False):
+        assert number(bad) is None
+    assert number("1,234.50") == 1234.5 and number("0") == 0.0 and number(0) == 0.0
+
+    day = date(2026, 11, 2)
+    assert day_bar(day, float("nan"), 12.0, 10.0, 11.0, 100.0, 1100.0, 5) is None
+    assert day_bar(day, 11.0, float("inf"), 10.0, 11.0, 100.0, 1100.0, 5) is None
+    assert day_bar(day, 11.0, 12.0, float("-inf"), 11.0, 100.0, 1100.0, 5) is None
+    assert day_bar(day, 11.0, 12.0, 10.0, float("inf"), 100.0, 1100.0, 5) is None
+    with_inf_trades = day_bar(day, 11.0, 12.0, 10.0, 11.5, 100.0, 1150.0, float("inf"))
+    assert with_inf_trades is not None and with_inf_trades["n"] is None and math.isfinite(with_inf_trades["vw"])
+    with_nan_trades = day_bar(day, 11.0, 12.0, 10.0, 11.5, float("inf"), float("nan"), float("nan"))
+    assert with_nan_trades is not None and (with_nan_trades["v"], with_nan_trades["vw"], with_nan_trades["n"]) == (0.0, None, None)
+    overflow_vw = day_bar(day, 11.0, 12.0, 10.0, 11.5, 1e-308, 1e308, 3)
+    assert overflow_vw is not None and overflow_vw["vw"] is None and overflow_vw["n"] == 3
+
+    base = {"Date": "1151102", "Code": "9001", "Name": "Synthetic Corp", "TradeVolume": "10,000",
+            "TradeValue": "1,020,000", "OpeningPrice": "100.00", "HighestPrice": "105.00",
+            "LowestPrice": "99.00", "ClosingPrice": "102.00", "Change": "2.0000", "Transaction": "50"}
+    rows = [
+        base,
+        {**base, "OpeningPrice": "NaN"},
+        {**base, "HighestPrice": "inf"},
+        {**base, "LowestPrice": "-inf"},
+        {**base, "ClosingPrice": float("inf")},
+        {**base, "Code": "9002", "Name": "Synthetic Two", "Transaction": "inf"},
+        {**base, "Code": "9003", "Name": "Synthetic Three", "TradeVolume": "inf",
+         "TradeValue": "-Infinity", "Transaction": "NaN"},
+    ]
+    for malformed in rows[1:5]:
+        assert market_bar(malformed) is None
+
+    src, _ = _source([FakeResponse(200, rows)], now=_at(date(2026, 11, 3), 10))
+    (page_good,) = src.bar_pages("9001.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert len(page_good) == 1
+    assert (page_good[0]["o"], page_good[0]["h"], page_good[0]["l"], page_good[0]["c"],
+            page_good[0]["v"], page_good[0]["vw"], page_good[0]["n"]) == (100.0, 105.0, 99.0, 102.0, 10000.0, 102.0, 50)
+    (page_inf_trades,) = src.bar_pages("9002.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert len(page_inf_trades) == 1 and page_inf_trades[0]["n"] is None
+    (page_bad_vol,) = src.bar_pages("9003.TW", date(2026, 11, 1), date(2026, 11, 30), "day")
+    assert len(page_bad_vol) == 1 and (page_bad_vol[0]["v"], page_bad_vol[0]["vw"], page_bad_vol[0]["n"]) == (0.0, None, None)
+
+    for bar in page_good + page_inf_trades + page_bad_vol:
+        for field in ("t", "o", "h", "l", "c", "v", "vw", "n"):
+            if bar[field] is not None:
+                assert math.isfinite(bar[field])
 
 
 def test_the_listings_names_and_a_stocks_record_come_from_the_days_table_once():
